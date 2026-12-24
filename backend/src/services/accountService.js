@@ -11,6 +11,8 @@
  * on Alpine is avoidable cost for no security difference.
  */
 
+const crypto = require('crypto');
+
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 
@@ -18,6 +20,10 @@ const userRepo = require('../repositories/userRepo');
 
 const BCRYPT_ROUNDS = 12;
 const DEFAULT_JWT_SECRET = 'change-me-in-production';
+const PLACEHOLDER_PASSWORD = 'change-me'; // from .env.example
+
+/** Used outside production when JWT_SECRET is unset or the published default. */
+const EPHEMERAL_JWT_SECRET = crypto.randomBytes(48).toString('hex');
 
 // ---------------------------------------------------------------------------
 // Passwords
@@ -35,8 +41,22 @@ function normalizeEmail(email) {
 // Sessions
 // ---------------------------------------------------------------------------
 
+/**
+ * The key sessions are signed with.
+ *
+ * Mixes in the login credentials, so rotating AUTH_PASSWORD also ends every
+ * session opened with the old one. Otherwise a leaked password would stay
+ * useful for as long as JWT_EXPIRES_IN after being changed.
+ */
 function jwtSecret() {
-  return process.env.JWT_SECRET || DEFAULT_JWT_SECRET;
+  const configured = process.env.JWT_SECRET;
+  const secret =
+    configured && configured !== DEFAULT_JWT_SECRET ? configured : EPHEMERAL_JWT_SECRET;
+
+  return crypto
+    .createHmac('sha256', secret)
+    .update(JSON.stringify([process.env.AUTH_USERNAME || 'admin', process.env.AUTH_PASSWORD || '']))
+    .digest('hex');
 }
 
 /**
@@ -48,7 +68,10 @@ function jwtSecret() {
  */
 function issueToken(user) {
   const expiresIn = process.env.JWT_EXPIRES_IN || '24h';
-  const token = jwt.sign({ userId: user.id, email: user.email }, jwtSecret(), { expiresIn });
+  const token = jwt.sign({ userId: user.id, email: user.email }, jwtSecret(), {
+    algorithm: 'HS256',
+    expiresIn,
+  });
   return { token, expiresIn };
 }
 
@@ -80,14 +103,16 @@ function seedSuperadmin() {
 
   return userRepo.create({
     email,
-    passwordHash: hashPassword(process.env.AUTH_PASSWORD || randomFillerPassword()),
+    // Never the real password: nothing checks this column, so a hash of it here
+    // would only give a leaked database something to crack.
+    passwordHash: hashPassword(randomFillerPassword()),
     name: 'Administrator',
   });
 }
 
-/** A value for the unused `password_hash` column when AUTH_PASSWORD is unset. */
+/** A value for the unused, but NOT NULL, `password_hash` column. */
 function randomFillerPassword() {
-  return require('crypto').randomBytes(24).toString('base64url');
+  return crypto.randomBytes(24).toString('base64url');
 }
 
 /**
@@ -110,6 +135,12 @@ function assertSecureConfig() {
 
   if (!process.env.AUTH_PASSWORD) {
     const message = 'AUTH_PASSWORD is not set — nobody can sign in until it is.';
+    if (isProduction) {
+      throw new Error(`Refusing to start in production — ${message}`);
+    }
+    console.warn(`⚠️  ${message}`);
+  } else if (process.env.AUTH_PASSWORD === PLACEHOLDER_PASSWORD) {
+    const message = 'AUTH_PASSWORD is still the example value, which is public. Choose another.';
     if (isProduction) {
       throw new Error(`Refusing to start in production — ${message}`);
     }

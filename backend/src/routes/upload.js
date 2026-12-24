@@ -2,6 +2,7 @@ const express = require('express');
 const multer = require('multer');
 const XLSX = require('xlsx');
 
+const { isHttpUrl } = require('../services/urlSafety');
 
 const router = express.Router();
 
@@ -21,7 +22,9 @@ const upload = multer({
     ) {
       cb(null, true);
     } else {
-      cb(new Error('Only Excel (.xlsx, .xls) and CSV files are accepted'));
+      const err = new Error('Only Excel (.xlsx, .xls) and CSV files are accepted');
+      err.status = 400;
+      cb(err);
     }
   },
 });
@@ -82,10 +85,7 @@ router.post(
             skippedNoUrl++;
             continue;
           }
-          // Basic URL validation
-          try {
-            new URL(url);
-          } catch {
+          if (!isHttpUrl(url)) {
             skippedBadUrl++;
             continue;
           }

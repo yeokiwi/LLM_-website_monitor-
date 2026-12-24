@@ -14,6 +14,9 @@ const { createTestApp, signIn, as } = require('./helpers');
 
 let harness;
 
+/** The key the running app signs with, so only the claim under test is wrong. */
+const signingKey = () => require('../src/services/accountService').jwtSecret();
+
 beforeAll(() => {
   harness = createTestApp();
 });
@@ -110,24 +113,36 @@ describe('sessions', () => {
   });
 
   it('rejects an expired token', async () => {
-    const expired = jwt.sign({ userId: 1 }, process.env.JWT_SECRET, { expiresIn: '-1s' });
+    const expired = jwt.sign({ userId: 1 }, signingKey(), { expiresIn: '-1s' });
     const res = await as(request(harness.app).get('/api/websites'), expired);
 
     expect(res.status).toBe(401);
   });
 
   it('rejects a token naming an account that no longer exists', async () => {
-    const orphan = jwt.sign({ userId: 999_999 }, process.env.JWT_SECRET, { expiresIn: '1h' });
+    const orphan = jwt.sign({ userId: 999_999 }, signingKey(), { expiresIn: '1h' });
     const res = await as(request(harness.app).get('/api/websites'), orphan);
 
     expect(res.status).toBe(401);
   });
 
   it('rejects a token from the account-based scheme, which carried no userId', async () => {
-    const legacy = jwt.sign({ username: 'admin' }, process.env.JWT_SECRET, { expiresIn: '1h' });
+    const legacy = jwt.sign({ username: 'admin' }, signingKey(), { expiresIn: '1h' });
     const res = await as(request(harness.app).get('/api/websites'), legacy);
 
     expect(res.status).toBe(401);
+  });
+
+  it('ends existing sessions when the password is rotated', async () => {
+    const { token } = await signIn(request, harness.app);
+    const original = process.env.AUTH_PASSWORD;
+    process.env.AUTH_PASSWORD = 'rotated-password';
+    try {
+      const res = await as(request(harness.app).get('/api/websites'), token);
+      expect(res.status).toBe(401);
+    } finally {
+      process.env.AUTH_PASSWORD = original;
+    }
   });
 
   it('accepts a valid token and reports who is signed in', async () => {

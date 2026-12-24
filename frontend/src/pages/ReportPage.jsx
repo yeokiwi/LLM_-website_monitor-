@@ -79,6 +79,9 @@ const MD_COMPONENTS = {
   p: ({ children }) => <p className={s.mdP}>{children}</p>,
   strong: ({ children }) => <strong className={s.mdStrong}>{children}</strong>,
   hr: () => <hr className={s.mdHr} />,
+  // Reports summarise third-party pages. A remote image one of them talked the
+  // model into including would report each view back to its host.
+  img: ({ alt }) => (alt ? <span>{alt}</span> : null),
   a: ({ href, children }) => (
     <a href={href} className={s.mdLink} target="_blank" rel="noopener noreferrer">
       {children}

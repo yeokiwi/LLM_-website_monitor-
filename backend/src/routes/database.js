@@ -128,6 +128,20 @@ function hasTable(conn, table) {
   return tableColumns(conn, table).length > 0;
 }
 
+/**
+ * Is this name an ordinary table? In an uploaded file it could be a view, whose
+ * SQL is the uploader's and would run against the live connection on restore.
+ */
+function isOrdinaryTable(conn, table) {
+  const row = conn
+    .prepare('SELECT type, sql FROM sqlite_master WHERE name = ? COLLATE NOCASE')
+    .get(table);
+  return row?.type === 'table' && !/^\s*CREATE\s+VIRTUAL/i.test(row.sql || '');
+}
+
+/** Whole databases are written to these paths: owner-only, never overwriting. */
+const PRIVATE_FILE = { mode: 0o600, flag: 'wx' };
+
 /** A scratch path in the system temp dir, unique per call. */
 function tempDbPath(label) {
   return path.join(os.tmpdir(), `monitor-${label}-${crypto.randomBytes(6).toString('hex')}.db`);
@@ -165,7 +179,7 @@ router.get('/export', (req, res, next) => {
   const tmpPath = tempDbPath('export');
 
   try {
-    fs.writeFileSync(tmpPath, db.serialize());
+    fs.writeFileSync(tmpPath, db.serialize(), PRIVATE_FILE);
 
     let buffer;
     const copy = new Database(tmpPath);
@@ -224,7 +238,7 @@ router.post('/import', upload.single('file'), (req, res) => {
   const tmpPath = tempDbPath('restore');
 
   try {
-    fs.writeFileSync(tmpPath, req.file.buffer);
+    fs.writeFileSync(tmpPath, req.file.buffer, PRIVATE_FILE);
 
     // 1. Validate the uploaded file is a sound SQLite DB with our tables.
     const srcColumns = {};
@@ -234,6 +248,7 @@ router.post('/import', upload.single('file'), (req, res) => {
       let src;
       try {
         src = new Database(tmpPath, { readonly: true });
+        src.pragma('trusted_schema = OFF');
         const integrity = src.pragma('integrity_check', { simple: true });
         if (integrity !== 'ok') {
           throw new Error('integrity check failed');
@@ -243,6 +258,9 @@ router.post('/import', upload.single('file'), (req, res) => {
           const cols = tableColumns(src, table);
           if (cols.length === 0 && !OPTIONAL_TABLES.has(table)) {
             throw new Error(`missing table "${table}"`);
+          }
+          if (cols.length > 0 && !isOrdinaryTable(src, table)) {
+            throw new Error(`"${table}" is not an ordinary table`);
           }
           srcColumns[table] = cols;
         }
@@ -298,7 +316,7 @@ router.post('/import', upload.single('file'), (req, res) => {
 
     // 2. Back up the current database before overwriting anything.
     const backupPath = `${dbPath}.bak-${Date.now()}`;
-    fs.writeFileSync(backupPath, db.serialize());
+    fs.writeFileSync(backupPath, db.serialize(), PRIVATE_FILE);
 
     // 3. Replace-everything in-process: wipe each table and reload it from the
     //    uploaded DB, copying only columns both schemas share.

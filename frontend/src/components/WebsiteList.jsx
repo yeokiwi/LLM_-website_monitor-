@@ -207,9 +207,14 @@ export default function WebsiteList({
                 {w.srms || <span className={s.unnamed}>—</span>}
               </td>
               <td className={s.url}>
-                <a href={w.url} target="_blank" rel="noopener noreferrer">
-                  {w.url}
-                </a>
+                {/* A restored backup can hold any URL; only link the safe schemes. */}
+                {/^https?:\/\//i.test(w.url) ? (
+                  <a href={w.url} target="_blank" rel="noopener noreferrer">
+                    {w.url}
+                  </a>
+                ) : (
+                  w.url
+                )}
               </td>
               <td className={s.scraperCell}>
                 {[

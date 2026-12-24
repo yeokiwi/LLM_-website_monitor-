@@ -12,6 +12,7 @@
 
 const express = require('express');
 
+const { asyncHandler } = require('../middleware/asyncHandler');
 const mailer = require('../services/mailer');
 const emails = require('../services/emails');
 const notifications = require('../services/notifications');
@@ -43,7 +44,7 @@ router.put('/notifications', (req, res) => {
   res.json(currentSettings(req.user));
 });
 
-router.post('/notifications/test', async (req, res) => {
+router.post('/notifications/test', asyncHandler(async (req, res) => {
   let list;
   try {
     list = req.body.emails !== undefined
@@ -75,6 +76,6 @@ router.post('/notifications/test', async (req, res) => {
   }
 
   res.json({ results, allSent: results.every((r) => r.sent) });
-});
+}));
 
 module.exports = router;

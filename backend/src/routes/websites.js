@@ -14,16 +14,14 @@ const websiteRepo = require('../repositories/websiteRepo');
 const scanRepo = require('../repositories/scanRepo');
 const scheduleRepo = require('../repositories/scheduleRepo');
 const groupRepo = require('../repositories/groupRepo');
+const { isHttpUrl } = require('../services/urlSafety');
 
 const router = express.Router();
 
-function isValidUrl(url) {
-  try {
-    new URL(url);
-    return true;
-  } catch {
-    return false;
-  }
+/** A trimmed string, or null for anything blank or not text. */
+function text(value) {
+  if (typeof value === 'number') return String(value);
+  return (typeof value === 'string' && value.trim()) || null;
 }
 
 /** Ids from a request body, coerced to integers and de-duplicated. */
@@ -49,16 +47,18 @@ router.post('/', (req, res) => {
   if (!url) {
     return res.status(400).json({ error: 'url is required' });
   }
-  if (!isValidUrl(url)) {
-    return res.status(400).json({ error: 'Invalid URL format' });
+  // http(s) only: the URL is fetched by the server and rendered as a link, so
+  // `file:` and `javascript:` are not merely useless here.
+  if (!isHttpUrl(url)) {
+    return res.status(400).json({ error: 'Invalid URL format — use an http:// or https:// address' });
   }
 
   const { website, created } = websiteRepo.create(req.user.userId, {
     url: url.trim(),
-    name: name?.trim() || null,
-    domain: domain?.trim() || null,
-    srms_owner: srms_owner?.trim() || null,
-    srms: srms?.trim() || null,
+    name: text(name),
+    domain: text(domain),
+    srms_owner: text(srms_owner),
+    srms: text(srms),
   });
 
   res.status(created ? 201 : 200).json(website);
@@ -81,16 +81,16 @@ router.post(
     let skipped = 0;
 
     for (const item of websites) {
-      if (!item.url || !isValidUrl(item.url)) {
+      if (!isHttpUrl(item?.url)) {
         skipped++;
         continue;
       }
       const { created } = websiteRepo.create(req.user.userId, {
         url: item.url.trim(),
-        name: item.name?.trim?.() || item.name || null,
-        domain: item.domain?.trim?.() || item.domain || null,
-        srms_owner: item.srms_owner?.trim?.() || item.srms_owner || null,
-        srms: item.srms?.trim?.() || item.srms || null,
+        name: text(item.name),
+        domain: text(item.domain),
+        srms_owner: text(item.srms_owner),
+        srms: text(item.srms),
       });
       if (created) added++;
       else skipped++;

@@ -17,6 +17,7 @@
 
 const axios = require('axios');
 const {
+  extractPageText,
   scrapeWithProvider,
   ScrapeError,
   resetQueryVariantCache,
@@ -726,5 +727,27 @@ describe('Direct scrape', () => {
     const { contentText } = await scrapeWithProvider('direct', 'https://example.com/', 30);
 
     expect(contentText).toContain('END-MARKER');
+  });
+});
+
+describe('extracting text from HTML', () => {
+  it('keeps the main content and drops the noise around it', () => {
+    const page = extractPageText(`<!doctype html><title> A page </title>
+      <meta name="description" content="About &quot;it&quot;">
+      <nav>Menu</nav>
+      <main><p>First&nbsp;line</p><script>x()</script><noscript><p>Enable JS</p></noscript>
+        <div class="cookie-banner">Cookies</div><p>Second</p></main>
+      <footer>Legal</footer>`);
+
+    expect(page.title).toBe('A page');
+    expect(page.description).toBe('About "it"');
+    expect(page.bodyText.replace(/\s+/g, ' ')).toBe('First line Second');
+  });
+
+  it('drops noise inside a <template> too', () => {
+    const { bodyText } = extractPageText(
+      '<body><x-card><template shadowrootmode="open"><style>.a{}</style><p>Card</p></template></x-card></body>'
+    );
+    expect(bodyText).toBe('Card');
   });
 });
