@@ -13,6 +13,8 @@ services:
     image: website-monitor:latest
     restart: unless-stopped
     env_file: .env
+    security_opt:
+      - no-new-privileges:true
     environment:
       # Fixed by the image layout; not meant to be overridden from .env.
       NODE_ENV: production

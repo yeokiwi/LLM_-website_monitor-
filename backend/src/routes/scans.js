@@ -10,6 +10,7 @@ const express = require('express');
 
 const scanRepo = require('../repositories/scanRepo');
 const websiteRepo = require('../repositories/websiteRepo');
+const { asyncHandler } = require('../middleware/asyncHandler');
 const { buildReportsPdf } = require('../services/reportPdf');
 const { runSingleScan } = require('../services/scanService');
 
@@ -31,8 +32,9 @@ function parseIdList(value) {
 // NOTE: must be declared before `GET /:id` so the literal path is not captured
 // by the `:id` parameter route.
 // ---------------------------------------------------------------------------
-router.get('/export-pdf', async (req, res) => {
-  const idsParam = (req.query.ids || '').trim();
+router.get('/export-pdf', asyncHandler(async (req, res) => {
+  // `?ids=1&ids=2` arrives as an array; String() reads it as "1,2".
+  const idsParam = String(req.query.ids || '').trim();
   const ids = idsParam ? parseIdList(idsParam) : null;
 
   if (idsParam && ids.length === 0) {
@@ -51,14 +53,15 @@ router.get('/export-pdf', async (req, res) => {
     console.error('Failed to build reports PDF:', err);
     res.status(500).json({ error: 'Failed to generate PDF' });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // GET /api/scans — the caller's scan results (paginated)
 // ---------------------------------------------------------------------------
 router.get('/', (req, res) => {
-  const limit = Math.min(parseInt(req.query.limit, 10) || 20, 100);
-  const offset = parseInt(req.query.offset, 10) || 0;
+  // Clamped at both ends: SQLite reads a negative LIMIT as "no limit".
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+  const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
 
   const { total, results } = scanRepo.list(req.user.userId, limit, offset);
   res.json({ total, limit, offset, results });
@@ -102,11 +105,15 @@ router.patch('/:id', (req, res) => {
 // ---------------------------------------------------------------------------
 router.post(
   '/',
-  async (req, res) => {
+  asyncHandler(async (req, res) => {
     const { websiteIds, periodDays } = req.body;
 
     if (!Array.isArray(websiteIds) || websiteIds.length === 0) {
       return res.status(400).json({ error: 'websiteIds must be a non-empty array' });
+    }
+    const ids = [...new Set(websiteIds.map(Number))];
+    if (!ids.every(Number.isInteger)) {
+      return res.status(400).json({ error: 'websiteIds must be website ids' });
     }
 
     const period = parseInt(periodDays, 10) || 30;
@@ -114,7 +121,7 @@ router.post(
       return res.status(400).json({ error: 'periodDays must be between 1 and 3650' });
     }
 
-    const websites = websiteRepo.findActiveByIds(req.user.userId, websiteIds);
+    const websites = websiteRepo.findActiveByIds(req.user.userId, ids);
 
     if (websites.length === 0) {
       return res.status(404).json({ error: 'No active websites found for the given IDs' });
@@ -127,7 +134,7 @@ router.post(
     }
 
     res.json({ scanned: results.length, results });
-  }
+  })
 );
 
 module.exports = router;

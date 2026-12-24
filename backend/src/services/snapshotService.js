@@ -21,6 +21,13 @@ const FORMAT_VERSION = 2;
 const PREVIEW_CHARS = 14000;
 
 /**
+ * Ceiling on a decompressed body. The scraper caps content at 2M characters, so
+ * nothing it wrote comes close; a restored backup, though, can hold a blob
+ * crafted to expand until the process runs out of memory.
+ */
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+
+/**
  * Save a new snapshot for a website.
  *
  * The hash covers the *whole* content, not a prefix: a change in the later
@@ -71,9 +78,9 @@ function snapshotText(row) {
   if (!row) return '';
   if (row.content_gz) {
     try {
-      return zlib.gunzipSync(row.content_gz).toString('utf8');
+      return zlib.gunzipSync(row.content_gz, { maxOutputLength: MAX_BODY_BYTES }).toString('utf8');
     } catch {
-      // Corrupt or foreign-encoded blob — fall back to the readable prefix
+      // Corrupt, oversized or foreign-encoded blob — fall back to the readable prefix
       // rather than failing the scan outright.
     }
   }

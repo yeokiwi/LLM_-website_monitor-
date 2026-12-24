@@ -39,7 +39,7 @@ function backupDatabaseFile(label) {
   if (dbPath === ':memory:') return null;
 
   const backupPath = `${dbPath}.bak-${label}-${Date.now()}`;
-  fs.writeFileSync(backupPath, db.serialize());
+  fs.writeFileSync(backupPath, db.serialize(), { mode: 0o600 });
   return backupPath;
 }
 

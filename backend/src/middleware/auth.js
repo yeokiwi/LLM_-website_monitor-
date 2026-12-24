@@ -24,7 +24,7 @@ function requireAuth(req, res, next) {
 
   let payload;
   try {
-    payload = jwt.verify(token, jwtSecret());
+    payload = jwt.verify(token, jwtSecret(), { algorithms: ['HS256'] });
   } catch {
     return res.status(401).json({ error: 'Invalid or expired token' });
   }

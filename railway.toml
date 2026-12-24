@@ -5,7 +5,9 @@ dockerfilePath = "Dockerfile"
 
 [deploy]
 # Railway injects $PORT automatically; the app reads it via process.env.PORT
-startCommand       = "node src/server.js"
+# A start command replaces the image's ENTRYPOINT, so name it here: it is what
+# drops root before the app starts.
+startCommand       = "/usr/local/bin/app-entrypoint.sh node src/server.js"
 restartPolicyType  = "ON_FAILURE"
 restartPolicyMaxRetries = 10
 

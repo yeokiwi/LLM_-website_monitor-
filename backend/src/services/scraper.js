@@ -5,7 +5,7 @@
  *   Firecrawl   — full-page clean markdown via the Firecrawl API (best diffs)
  *   Brave       — Brave Search API indexed, clean page content/snippets
  *   Serper      — Serper (Google Search API) indexed snippets + news
- *   Direct      — axios + cheerio direct HTML fetch + text extraction (fallback)
+ *   Direct      — axios + parse5 direct HTML fetch + text extraction (fallback)
  *
  * The SCRAPER_PROVIDER env var (brave | serper | firecrawl | auto) selects the
  * method; `auto` (the default) uses whichever provider's API key is configured.
@@ -29,9 +29,21 @@
  */
 
 const axios = require('axios');
-const cheerio = require('cheerio');
 const crypto = require('crypto');
+const { selectAll, selectOne } = require('css-select');
+const { getAttributeValue, removeElement, textContent } = require('domutils');
+const { parse: parseHtml } = require('parse5');
+const { adapter: htmlTreeAdapter } = require('parse5-htmlparser2-tree-adapter');
 const pdfParse = require('pdf-parse');
+// The exact pdf.js build pdf-parse loads by default; see the setting below.
+const PDFJS = require('pdf-parse/lib/pdf.js/v1.10.100/build/pdf.js');
+
+const { assertFetchableUrl, safeRequestOptions } = require('./urlSafety');
+
+// This pdf.js predates the fix for CVE-2024-4367, where a crafted PDF gets its
+// own code compiled and run. PDFs here come from third-party sites, so switch
+// off the code generation it depends on; pdf.js interprets instead.
+PDFJS.isEvalSupported = false;
 
 const BRAVE_API_BASE = 'https://api.search.brave.com/res/v1';
 const SERPER_API_BASE = 'https://google.serper.dev';
@@ -42,8 +54,13 @@ const FIRECRAWL_API_BASE = process.env.FIRECRAWL_BASE_URL || 'https://api.firecr
 // memory, and when it trips it says so rather than cutting off silently.
 const MAX_CONTENT_CHARS = 2_000_000;
 const MAX_PDF_BYTES = 25 * 1024 * 1024; // 25 MB cap to avoid huge downloads
+const MAX_HTML_BYTES = 20 * 1024 * 1024; // likewise for an HTML page
 
-// Subpaths tried when falling back to direct cheerio scraping
+// Hard limits on a whole request, however slowly the far end sends it.
+const PAGE_DEADLINE_MS = 60_000;
+const PDF_DEADLINE_MS = 180_000;
+
+// Subpaths tried when falling back to direct HTML scraping
 const SUBPATHS_TO_TRY = ['/blog', '/news', '/changelog', '/releases', '/announcements', '/updates', '/whats-new'];
 
 /**
@@ -316,6 +333,8 @@ function resetQueryVariantCache() {
  * @returns {{ contentText: string, source: 'pdf'|'firecrawl'|'brave'|'direct', pages: Array }}
  */
 async function scrapeWebsite(url) {
+  assertFetchableUrl(url);
+
   if (await isPdfUrl(url)) {
     return scrapePdf(url);
   }
@@ -330,7 +349,7 @@ async function scrapeWebsite(url) {
   if (provider === 'serper') {
     return scrapeWithSerper(url);
   }
-  return scrapeWithCheerio(url);
+  return scrapeDirect(url);
 }
 
 /**
@@ -405,10 +424,12 @@ function availableEngines(requested) {
  * @returns {{ contentText: string, source: string, pages: Array }}
  */
 async function scrapeWithProvider(provider, url) {
+  assertFetchableUrl(url);
+
   if (provider === 'firecrawl') return scrapeWithFirecrawl(url);
   if (provider === 'brave') return scrapeWithBrave(url);
   if (provider === 'serper') return scrapeWithSerper(url);
-  return scrapeWithCheerio(url);
+  return scrapeDirect(url);
 }
 
 // ---------------------------------------------------------------------------
@@ -428,9 +449,10 @@ async function isPdfUrl(url) {
   }
 
   try {
+    assertFetchableUrl(url);
     const head = await axios.head(url, {
+      ...safeRequestOptions(PAGE_DEADLINE_MS),
       timeout: 8000,
-      maxRedirects: 5,
       validateStatus: (s) => s >= 200 && s < 400,
     });
     const ct = (head.headers['content-type'] || '').toLowerCase();
@@ -486,10 +508,11 @@ function assertPdfBody(url, response, buffer) {
 async function scrapePdf(url) {
   let response;
   try {
+    assertFetchableUrl(url);
     response = await axios.get(url, {
+      ...safeRequestOptions(PDF_DEADLINE_MS),
       responseType: 'arraybuffer',
       timeout: 30000,
-      maxRedirects: 5,
       maxContentLength: MAX_PDF_BYTES,
       headers: {
         'User-Agent':
@@ -515,7 +538,9 @@ async function scrapePdf(url) {
   let numPages = 0;
   let parseError = null;
   try {
-    const parsed = await pdfParse(buffer);
+    // A copy, because this pdf.js reads a small Buffer's shared memory pool from
+    // the start instead of from where the Buffer begins, and finds no PDF there.
+    const parsed = await pdfParse(new Uint8Array(buffer));
     rawText = (parsed.text || '')
       .replace(/\r\n/g, '\n')
       .replace(/\t/g, ' ')
@@ -888,10 +913,10 @@ async function scrapeWithFirecrawl(url) {
 }
 
 // ---------------------------------------------------------------------------
-// Direct fetch fallback (axios + cheerio)
+// Direct fetch fallback (axios + parse5)
 // ---------------------------------------------------------------------------
 
-async function scrapeWithCheerio(url) {
+async function scrapeDirect(url) {
   // The monitored page itself is fetched outside the settled batch: if it does
   // not load we have nothing to compare, and a placeholder body would diff
   // against the real page on recovery.
@@ -961,13 +986,15 @@ async function scrapeWithCheerio(url) {
 async function fetchPage(url) {
   let response;
   try {
+    assertFetchableUrl(url);
     response = await axios.get(url, {
+      ...safeRequestOptions(PAGE_DEADLINE_MS),
       timeout: 12000,
+      maxContentLength: MAX_HTML_BYTES,
       headers: {
         'User-Agent':
           'Mozilla/5.0 (compatible; WebMonitor/1.0; +https://github.com/website-monitor)',
       },
-      maxRedirects: 5,
     });
   } catch (err) {
     const status = err.response?.status;
@@ -981,34 +1008,67 @@ async function fetchPage(url) {
     return { absent: true, reason: 'response was not HTML' };
   }
 
-  const $ = cheerio.load(response.data);
+  return { url, ...extractPageText(response.data) };
+}
 
-  // Remove noise
-  $('script, style, noscript, svg, iframe, nav, footer, [role="banner"], .cookie-banner, #cookie-consent').remove();
+const NOISE_SELECTOR =
+  'script, style, noscript, svg, iframe, nav, footer, [role="banner"], .cookie-banner, #cookie-consent';
 
-  const title = $('title').text().trim();
-  const metaDesc = $('meta[name="description"]').attr('content') || '';
+// Main content area, most specific first.
+const CONTENT_SELECTORS = ['main', 'article', '[role="main"]', '#content', '.content', '#main', '.main', 'body'];
 
-  // Extract main content area
-  const contentSelectors = ['main', 'article', '[role="main"]', '#content', '.content', '#main', '.main', 'body'];
-  let contentEl = null;
-  for (const sel of contentSelectors) {
-    if ($(sel).length) {
-      contentEl = $(sel).first();
-      break;
+/**
+ * Turn each <template> into an ordinary element holding its contents.
+ *
+ * The parser keeps them in a nested document, and css-select never looks inside
+ * an element of that name — so a component's <style> would survive the noise removal and its CSS
+ * would be snapshotted as page text.
+ */
+function unwrapTemplates(document) {
+  const pending = [document];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (node.name === 'template' && node.children[0]?.type === 'root') {
+      node.name = 'template-contents';
+      node.children = node.children[0].children;
+      for (const child of node.children) child.parent = node;
     }
+    for (const child of node.children) {
+      if (child.children) pending.push(child);
+    }
+  }
+}
+
+/**
+ * Title, meta description and readable text of an HTML document.
+ *
+ * @param {string} html
+ * @returns {{ title: string, description: string, bodyText: string }}
+ */
+function extractPageText(html) {
+  const document = parseHtml(html, { treeAdapter: htmlTreeAdapter });
+  unwrapTemplates(document);
+
+  selectAll(NOISE_SELECTOR, document).forEach((el) => removeElement(el));
+
+  const title = selectAll('title', document).map((el) => textContent(el)).join('').trim();
+  const meta = selectOne('meta[name="description"]', document);
+
+  let contentEl = null;
+  for (const selector of CONTENT_SELECTORS) {
+    contentEl = selectOne(selector, document);
+    if (contentEl) break;
   }
 
   // No per-page slice: the whole body is kept so changes further down the page
   // are monitored rather than silently dropped.
-  const rawText = (contentEl || $('body')).text();
-  const bodyText = rawText
+  const bodyText = (contentEl ? textContent(contentEl) : '')
     .replace(/\t/g, ' ')
     .replace(/[ ]{3,}/g, '  ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  return { url, title, description: metaDesc, bodyText };
+  return { title, description: (meta && getAttributeValue(meta, 'content')) || '', bodyText };
 }
 
 function buildSubpageUrl(baseUrl, path) {
@@ -1034,6 +1094,7 @@ function extractDomain(url) {
 
 module.exports = {
   scrapeWebsite,
+  extractPageText,
   scrapeWithProvider,
   availableEngines,
   resetQueryVariantCache,

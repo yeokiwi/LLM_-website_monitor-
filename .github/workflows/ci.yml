@@ -5,6 +5,10 @@ on:
     branches: ['**']
   pull_request:
 
+# Nothing here writes to the repository, so the token should not be able to.
+permissions:
+  contents: read
+
 jobs:
   backend:
     name: Backend tests
@@ -14,7 +18,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: npm
           cache-dependency-path: backend/package-lock.json
 
@@ -34,7 +38,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 

@@ -109,10 +109,10 @@ Providers can also refuse a query outright (HTTP 400 — free Serper accounts re
 
 | Layer | Technology |
 |---|---|
-| Backend runtime | Node.js 20+ |
+| Backend runtime | Node.js 20.19+ (the Docker image uses 24) |
 | Backend framework | Express 4 |
 | Database | SQLite via `better-sqlite3` (no server required) |
-| Web scraping | Firecrawl API · Brave Search API · Serper Search API · axios + cheerio (fallback) |
+| Web scraping | Firecrawl API · Brave Search API · Serper Search API · axios + parse5 (fallback) |
 | Excel / CSV parsing | SheetJS (`xlsx`), installed from the SheetJS CDN — see below |
 | File upload | multer |
 | Text diffing | `diff` (line-level) |
@@ -177,7 +177,7 @@ Providers can also refuse a query outright (HTTP 400 — free Serper accounts re
 │           ├── mailer.js           ← SMTP (logs when unconfigured)
 │           ├── emails.js           ← change alert, group digest, test message
 │           ├── notifications.js    ← who receives scheduled-scan email
-│           ├── scraper.js      ← Firecrawl / Brave / Serper / axios+cheerio
+│           ├── scraper.js      ← Firecrawl / Brave / Serper / axios+parse5
 │           ├── snapshotService.js  ← save / retrieve snapshots
 │           ├── diffService.js      ← compute line diff
 │           ├── reportPdf.js        ← markdown → PDF
@@ -213,7 +213,7 @@ Providers can also refuse a query outright (HTTP 400 — free Serper accounts re
 
 | Requirement | Version | Notes |
 |---|---|---|
-| Node.js | 20 or later | https://nodejs.org — nodemailer 10 and React Router 7 require it; `engines` in both `package.json` files says so |
+| Node.js | 20.19 or later | https://nodejs.org — nodemailer 10 and React Router 7 require it; `engines` in both `package.json` files says so |
 | npm | 8 or later | bundled with Node.js |
 | LLM API key | — | One of: Anthropic, OpenAI, Groq, Together AI, Mistral, etc. — or none for local models (Ollama/LM Studio) |
 | Firecrawl API key | — | Optional — full-page markdown scraping, https://firecrawl.dev |
@@ -320,7 +320,7 @@ SERPER_API_KEY=...
 DB_PATH=./data/monitor.db
 ```
 
-> **Tip:** With `SCRAPER_PROVIDER=auto`, the app uses Firecrawl if `FIRECRAWL_API_KEY` is set, otherwise Brave if `BRAVE_API_KEY` is set, otherwise Serper if `SERPER_API_KEY` is set, otherwise it falls back to fetching pages directly with HTTP (axios + cheerio). Some sites may block automated requests in the direct mode.
+> **Tip:** With `SCRAPER_PROVIDER=auto`, the app uses Firecrawl if `FIRECRAWL_API_KEY` is set, otherwise Brave if `BRAVE_API_KEY` is set, otherwise Serper if `SERPER_API_KEY` is set, otherwise it falls back to fetching pages directly with HTTP (axios + parse5). Some sites may block automated requests in the direct mode.
 
 ### 3. Install dependencies
 
@@ -513,6 +513,7 @@ All variables are set in `backend/.env`.
 | **`AUTH_USERNAME`** | `admin` | No | The sign-in name |
 | **`AUTH_PASSWORD`** | — | **Yes** | The sign-in password. Nobody can sign in until it is set; changing it takes effect on restart |
 | **`JWT_SECRET`** | `change-me-in-production` | **Yes** | Secret used to sign session tokens. The server refuses to start in production if this is unset or default |
+| `ALLOW_PRIVATE_NETWORK_TARGETS` | `false` | No | Set `true` only to monitor sites on your own network. By default the scraper refuses private, loopback and link-local addresses, including names and redirects that lead to them |
 | **`JWT_EXPIRES_IN`** | `24h` | No | Session duration e.g. `12h`, `7d`, `30d` |
 | `DISABLE_RATE_LIMIT` | `false` | No | Turn off request rate limiting. Local development and tests only |
 | `ENABLE_SCHEDULER` | on in production | No | Run background scheduled scans |
@@ -887,7 +888,7 @@ Status codes worth handling: **401** not signed in · **404** not found.
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/health` | `{ status, llmProvider, llmModel, llmBaseUrl, scraperMethod, schedulerEnabled }` |
+| `GET` | `/api/health` | `{ status, llmProvider, llmModel, scraperMethod, schedulerEnabled }` |
 
 ---
 
@@ -945,7 +946,13 @@ Generate one and set it: `node -e "console.log(require('crypto').randomBytes(48)
 `AUTH_PASSWORD` is not set. The server refuses to let anyone in rather than treating an unset password as a match.
 
 **Sign-in returns 401 with the password you just changed**
-The password is read from the environment at request time, but the process has to pick up the new value — restart the server (or redeploy) after changing `AUTH_PASSWORD`.
+The password is read from the environment at request time, but the process has to pick up the new value — restart the server (or redeploy) after changing `AUTH_PASSWORD`. That also signs out every session opened with the old password.
+
+**`Refusing to start in production — AUTH_PASSWORD is still the example value`**
+`change-me` is published in `.env.example`. Set a password of your own.
+
+**A scan fails with "private or internal network address"**
+The site resolves to an address inside your own network, which the scraper refuses so that a monitored URL cannot be used to read internal services. If you monitor an intranet on purpose, set `ALLOW_PRIVATE_NETWORK_TARGETS=true`.
 
 **Everything returns 429**
 The rate limiter is keyed per client IP: 20 sign-in attempts per 15 minutes, 120 API requests per minute. Behind a proxy that does not set `X-Forwarded-For`, every request looks like one client.
@@ -954,7 +961,7 @@ The rate limiter is keyed per client IP: 20 sign-in attempts per 15 minutes, 120
 `ENABLE_SCHEDULER` defaults to on only in production. Set `ENABLE_SCHEDULER=true` elsewhere. `GET /api/health` reports `schedulerEnabled`.
 
 **Not sure which LLM is active?**
-Call `GET /api/health`. The response includes `llmProvider`, `llmModel`, and `llmBaseUrl` so you can confirm the exact configuration that is in use.
+Call `GET /api/health`. The response includes `llmProvider` and `llmModel`. The base URL is in the startup log rather than here, because this endpoint is public.
 
 **First scan always shows "No Changes" on the next run**
 This is expected if the site's content did not change between the two scans. The snapshot from the first run becomes the baseline; a difference will only appear once the site actually updates within your chosen period.
